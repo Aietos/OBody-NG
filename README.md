@@ -55,7 +55,7 @@ Failing to upgrade version means that the Git CI build automatic release will fa
 
 ## AI Usage Policy
 
-OBody is an open source project and a community effort. You are free to do whatever you want with this mod as long as you follow the terms of its license (GPL-3), and contributions are very welcome!
+OBody is an open source project and a community effort. You are free to do whatever you want with this mod as long as you follow the terms of its license (GPL-3), and contributions are very welcome! The plugin API header, `include/API/API.h`, is under the MIT License instead, so any mod can include it regardless of their own license choice.
 
 However, you should keep in mind that this project follows certain policies regarding the usage of AI when you make a PR and commits to this project.
 

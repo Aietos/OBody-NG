@@ -8,6 +8,7 @@
 #include "UI/Util.h"
 #include "UI/Widgets.h"
 #include "Body/Body.h"
+#include "Body/MorphCheck.h"
 #include "PresetManager/PresetManager.h"
 #include "JSONParser/JSONParser.h"
 
@@ -492,9 +493,12 @@ namespace {
             UI::PreviewPanel::Apply(
                 a_actor,
                 [&] {
+                    Body::MorphCheck::Watch(a_actor, "a preset was picked");
                     // An NPC that isn't loaded gets the morphs as their 3D is built
-                    obody.GenerateBodyByName(a_actor, *pickedName, &obody.specialPapyrusPluginInterface,
-                                             !a_actor->Is3DLoaded());
+                    if (!obody.GenerateBodyByName(a_actor, *pickedName, &obody.specialPapyrusPluginInterface,
+                                                  !a_actor->Is3DLoaded())) {
+                        Body::MorphCheck::Forget(a_actor);
+                    }
                 },
                 [handle{a_actor->GetHandle()}, name{*pickedName}] {
                     if (const auto actor{handle.get()}) {
@@ -545,7 +549,11 @@ bool UI::PresetsTab::Render(RE::Actor* a_actor) {
 
     if (ImGuiMCP::Button(resetLabel.c_str())) {
         UI::PreviewPanel::Apply(
-            a_actor, [&] { Body::OBody::GetInstance().AssignPresetToActor(a_actor, "", false); },
+            a_actor,
+            [&] {
+                Body::MorphCheck::Watch(a_actor, "the preset was taken away");
+                Body::OBody::GetInstance().AssignPresetToActor(a_actor, "", false);
+            },
             [handle{a_actor->GetHandle()}] {
                 if (const auto actor{handle.get()}) {
                     Body::OnActorPresetChangedWithoutGeneration.SendEvent(actor.get(), "");
@@ -561,6 +569,7 @@ bool UI::PresetsTab::Render(RE::Actor* a_actor) {
         UI::PreviewPanel::Apply(
             a_actor,
             [&] {
+                Body::MorphCheck::Watch(a_actor, "a re-roll");
                 const auto& obody{Body::OBody::GetInstance()};
                 obody.RerollActorBody(a_actor, &obody.specialPapyrusPluginInterface);
             },

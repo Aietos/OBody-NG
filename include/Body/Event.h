@@ -20,7 +20,9 @@ namespace Event {
                                     public RE::BSTEventSink<RE::TESLoadGameEvent>,
                                     public RE::BSTEventSink<RE::TESEquipEvent>,
                                     public RE::BSTEventSink<RE::TESObjectLoadedEvent>,
-                                    public RE::BSTEventSink<SKSE::CrosshairRefEvent> {
+                                    public RE::BSTEventSink<SKSE::CrosshairRefEvent>,
+                                    public RE::BSTEventSink<RE::MenuOpenCloseEvent>,
+                                    public RE::BSTEventSink<SKSE::NiNodeUpdateEvent> {
     public:
         static OBodyEventHandler* GetSingleton() { return &singleton; }
         static void Register();
@@ -32,6 +34,8 @@ namespace Event {
         OBodyEventHandler& operator=(const OBodyEventHandler&) = delete;
 
         RE::NiPointer<RE::Actor> GetCurrentCrosshairActor();
+
+        RE::NiPointer<RE::Actor> GetActorBeforePause();
 
     private:
         static OBodyEventHandler singleton;
@@ -51,8 +55,18 @@ namespace Event {
         RE::BSEventNotifyControl ProcessEvent(const SKSE::CrosshairRefEvent* a_event,
                                               RE::BSTEventSource<SKSE::CrosshairRefEvent>*) override;
 
+        RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_event,
+                                              RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override;
+
+        RE::BSEventNotifyControl ProcessEvent(const SKSE::NiNodeUpdateEvent* a_event,
+                                              RE::BSTEventSource<SKSE::NiNodeUpdateEvent>*) override;
+
         mutable std::shared_mutex _mutex;
         RE::Actor* _cachedActor{nullptr};
+        RE::ActorHandle _lastActor;
+        std::chrono::steady_clock::time_point _lastActorLeftAt;
+        RE::ActorHandle _actorBeforePause;
+        int _pauseMenusOpen{0};
 
         OBodyEventHandler() = default;
     };

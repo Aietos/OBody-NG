@@ -1,4 +1,5 @@
 #include "Body/Body.h"
+#include "Body/MorphCheck.h"
 #include "Preview/Physics.h"
 #include "Preview/Preview.h"
 #include "STL.h"
@@ -349,6 +350,7 @@ namespace Preview {
 
         auto* const copy{copy_.get()};
         auto* const root{copy->Get3D(false)};
+        Body::MorphCheck::Watch(copy, "the preview showed the copy");
         Body::OBody::GetInstance().morphInterface->ApplyBodyMorphs(copy, true);
 
         root->SetAppCulled(false);

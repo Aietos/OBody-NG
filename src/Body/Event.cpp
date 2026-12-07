@@ -118,6 +118,34 @@ void Event::OBodyEventHandler::Register() {
     if (auto* const skseCrosshairEvents{SKSE::GetCrosshairRefEventSource()}) {
         skseCrosshairEvents->AddEventSink<SKSE::CrosshairRefEvent>(&singleton);
     }
+
+    if (auto* const ui{RE::UI::GetSingleton()}) {
+        ui->AddEventSink<RE::MenuOpenCloseEvent>(&singleton);
+    }
+
+    if (auto* const niNodeUpdates{SKSE::GetNiNodeUpdateEventSource()}) {
+        niNodeUpdates->AddEventSink<SKSE::NiNodeUpdateEvent>(&singleton);
+    }
+}
+
+// Sent when the game updates an actor's 3D, such as mods that change a character's weight
+RE::BSEventNotifyControl Event::OBodyEventHandler::ProcessEvent(const SKSE::NiNodeUpdateEvent* a_event,
+                                                                RE::BSTEventSource<SKSE::NiNodeUpdateEvent>*) {
+    auto* const actor{a_event && a_event->reference ? a_event->reference->As<RE::Actor>() : nullptr};
+
+    if (!actor || Preview::Session::GetInstance().IsCopy(actor) || API::OSkin::GetPreviewCopyTarget(actor)) {
+        return RE::BSEventNotifyControl::kContinue;
+    }
+
+    SKSE::GetTaskInterface()->AddTask([handle = actor->GetHandle()] {
+        const auto actor{handle.get()};
+
+        if (actor && !Preview::Session::GetInstance().IsPreviewing(actor.get())) {
+            Body::OBody::GetInstance().UpdateForWeight(actor.get(), "after a 3D update", false);
+        }
+    });
+
+    return RE::BSEventNotifyControl::kContinue;
 }
 
 RE::BSEventNotifyControl Event::OBodyEventHandler::ProcessEvent(const RE::TESInitScriptEvent* a_event,
@@ -197,12 +225,39 @@ RE::BSEventNotifyControl Event::OBodyEventHandler::ProcessEvent(const SKSE::Cros
                                                                 RE::BSTEventSource<SKSE::CrosshairRefEvent>*) {
     std::unique_lock<std::shared_mutex> lock(_mutex);
     RE::TESObjectREFR* ref = a_event->crosshairRef.get();
+    RE::Actor* const actor{ref ? ref->As<RE::Actor>() : nullptr};
 
-    if (ref) {
-        _cachedActor = a_event->crosshairRef->As<RE::Actor>();
-    } else {
-        _cachedActor = nullptr;
+    if (actor) {
+        _lastActor = actor->GetHandle();
+    } else if (_cachedActor) {
+        _lastActorLeftAt = std::chrono::steady_clock::now();
     }
+
+    _cachedActor = actor;
+
+    return RE::BSEventNotifyControl::kContinue;
+}
+
+RE::BSEventNotifyControl Event::OBodyEventHandler::ProcessEvent(const RE::MenuOpenCloseEvent* a_event,
+                                                                RE::BSTEventSource<RE::MenuOpenCloseEvent>*) {
+    if (!a_event ||
+        (a_event->menuName != RE::TweenMenu::MENU_NAME && a_event->menuName != RE::JournalMenu::MENU_NAME)) {
+        return RE::BSEventNotifyControl::kContinue;
+    }
+
+    std::unique_lock<std::shared_mutex> lock(_mutex);
+
+    if (a_event->opening) {
+        if (_pauseMenusOpen++ == 0) {
+            // The crosshair may have been cleared just before the menu's event
+            const bool justLeft{std::chrono::steady_clock::now() - _lastActorLeftAt < std::chrono::seconds{1}};
+
+            _actorBeforePause = _cachedActor ? _cachedActor->GetHandle() : justLeft ? _lastActor : RE::ActorHandle{};
+        }
+    } else if (_pauseMenusOpen > 0 && --_pauseMenusOpen == 0) {
+        _actorBeforePause = {};
+    }
+
     return RE::BSEventNotifyControl::kContinue;
 }
 
@@ -210,4 +265,10 @@ RE::NiPointer<RE::Actor> Event::OBodyEventHandler::GetCurrentCrosshairActor() {
     std::shared_lock<std::shared_mutex> lock(_mutex);
 
     return RE::NiPointer<RE::Actor>(_cachedActor);
+}
+
+RE::NiPointer<RE::Actor> Event::OBodyEventHandler::GetActorBeforePause() {
+    std::shared_lock<std::shared_mutex> lock(_mutex);
+
+    return _actorBeforePause.get();
 }

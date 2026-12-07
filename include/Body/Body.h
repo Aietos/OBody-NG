@@ -36,7 +36,7 @@ namespace Body {
         // a_beforeLoad3D: the actor's 3D is about to be built, so Racemenu morphs it as it's built
         void GenerateActorBody(RE::Actor* a_actor, ::OBody::API::IPluginInterface* responsibleInterface,
                                bool a_beforeLoad3D = false) const;
-        void GenerateBodyByName(RE::Actor* a_actor, const std::string& a_name,
+        bool GenerateBodyByName(RE::Actor* a_actor, const std::string& a_name,
                                 ::OBody::API::IPluginInterface* responsibleInterface,
                                 bool a_beforeLoad3D = false) const;
         void GenerateBodyByPreset(RE::Actor* a_actor, PresetManager::Preset& a_preset,
@@ -64,6 +64,9 @@ namespace Body {
 
         // Sets the ORefit morphs for what the actor wears, returns whether they changed
         bool RefreshClothePreset(RE::Actor* a_actor, bool a_removingArmor, const RE::TESForm* a_changedArmor) const;
+
+        // Sets the actor's preset again for their weight if it changed. a_checkApplied only for changes made in menus
+        bool UpdateForWeight(RE::Actor* a_actor, std::string_view a_reason, bool a_checkApplied) const;
         void ClearActorMorphs(RE::Actor* a_actor, ::OBody::API::IPluginInterface* responsibleInterface) const;
         void ReapplyActorMorphs(RE::Actor* a_actor, ::OBody::API::IPluginInterface* responsibleInterface) const;
 
@@ -158,7 +161,7 @@ namespace Body {
         bool setNippleRand = true;
         bool setGenitalRand = true;
         bool setLegacyStorageUtilUsageEnabled = false;
-        bool setForcePresetApplicationImmediate = true;
+        bool setForcePresetApplicationImmediate = false;
 
         std::string distributionKey;
         // Whether distributionKey is the one of the save being played. It's set when the cosave is read, or, for saves
