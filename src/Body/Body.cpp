@@ -1,4 +1,5 @@
 #include "Body/Body.h"
+#include "Body/MorphCheck.h"
 
 #include "JSONParser/JSONParser.h"
 #include "STL.h"
@@ -73,6 +74,10 @@ namespace Body {
 
             return pending;
         }
+
+        // The weight the actor's preset was set for, kept with their morphs so it's saved with them
+        constexpr auto kWeightMorph{"OBody_Weight"};
+
     }  // namespace
 
     OBody& OBody::GetInstance() { return instance_; }
@@ -221,6 +226,69 @@ namespace Body {
 
         logger::info("Removing clothed preset to actor {}", a_actor->GetName());
         RemoveClothePreset(a_actor);
+        return true;
+    }
+
+    bool OBody::UpdateForWeight(RE::Actor* a_actor, const std::string_view a_reason, const bool a_checkApplied) const {
+        if (!morphInterface || !readyForPluginAPIUsage) {
+            return false;
+        }
+
+        const float weight{GetWeight(a_actor)};
+
+        // Bodies set before the weight was saved with them are taken as set for the weight they have now
+        if (!morphInterface->HasBodyMorph(a_actor, kWeightMorph, "OBody")) {
+            if (IsProcessed(a_actor) && !IsBlacklisted(a_actor)) {
+                SetMorph(a_actor, kWeightMorph, "OBody", weight);
+            }
+
+            return false;
+        }
+
+        const float before{GetMorph(a_actor, kWeightMorph)};
+
+        if (std::abs(before - weight) < 0.001F || !IsProcessed(a_actor) || IsBlacklisted(a_actor)) {
+            return false;
+        }
+
+        const auto preset{ActorTracker::Registry::GetInstance().GetPresetForActor(a_actor, IsFemale(a_actor))};
+
+        if (!preset) {
+            return false;
+        }
+
+        std::size_t applied{0};
+
+        for (const auto& slider : preset->sliders | std::views::values) {
+            if (std::abs(slider.max - slider.min) < 0.0001F) continue;
+
+            // Something else set it since, such as the random nipple and genital sliders, which don't follow the weight
+            const float setBefore{((slider.max - slider.min) * before) + slider.min};
+
+            if (std::abs(morphInterface->GetMorph(a_actor, slider.name.c_str(), "OBody") - setBefore) > 0.0001F) {
+                continue;
+            }
+
+            ApplySlider(a_actor, slider, "OBody", weight);
+            ++applied;
+        }
+
+        SetMorph(a_actor, kWeightMorph, "OBody", weight);
+
+        // A body that doesn't change with the weight isn't updated, RaceMenu's slider changes it every frame
+        if (!RefreshClothePreset(a_actor, false, nullptr) && applied == 0) {
+            return false;
+        }
+
+        if (a_checkApplied) {
+            MorphCheck::Watch(a_actor, "a weight change");
+        }
+
+        ApplyMorphs(a_actor);
+
+        logger::info("Weight: {} went from {:.0f} to {:.0f} ({}), their preset {} was set again for it",
+                     a_actor->GetName(), before * 100.0F, weight * 100.0F, a_reason, preset->name);
+
         return true;
     }
 
@@ -446,7 +514,7 @@ namespace Body {
         ActorTracker::Registry::GetInstance().SetPresetPickedByHand(a_actor, false);
     }
 
-    void OBody::GenerateBodyByName(RE::Actor* a_actor, const std::string& a_name,
+    bool OBody::GenerateBodyByName(RE::Actor* a_actor, const std::string& a_name,
                                    ::OBody::API::IPluginInterface* responsibleInterface,
                                    const bool a_beforeLoad3D) const {
         const auto& presetData{PresetContainer::GetInstance().Data()};
@@ -461,11 +529,13 @@ namespace Body {
                                     IsUBE(a_actor))};
         if (!preset) {
             logger::info("No preset fits {}, not changing their body", a_actor->GetName());
-            return;
+            return false;
         }
 
         GenerateBodyByPreset(a_actor, *preset, responsibleInterface, a_beforeLoad3D);
         ActorTracker::Registry::GetInstance().SetPresetPickedByHand(a_actor, true);
+
+        return true;
     }
 
     void OBody::GenerateBodyByPreset(RE::Actor* a_actor, PresetManager::Preset& a_preset,
@@ -506,6 +576,8 @@ namespace Body {
                 ApplySliderSet(a_actor, set, "OBody");
             }
         }
+
+        SetMorph(a_actor, kWeightMorph, "OBody", GetWeight(a_actor));
 
         bool isNaked = IsNaked(a_actor, false, nullptr);
         bool orefitIsApplied = false;
@@ -575,18 +647,19 @@ namespace Body {
     void OBody::PreviewPreset(RE::Actor* a_actor, PresetManager::Preset& a_preset,
                               PresetManager::SliderSet& a_extraSliders, const bool a_clothed) const {
         // The markers live in the "OBody" key too. They're kept, so the actor stays processed while previewed
-        std::vector<std::string> markers;
-        for (const auto& marker : {distributionKey, std::string{"obody_blacklisted"}, std::string{"obody_synthebd"}}) {
+        std::vector<std::pair<std::string, float>> markers;
+        for (const auto& marker : {distributionKey, std::string{"obody_blacklisted"}, std::string{"obody_synthebd"},
+                                   std::string{kWeightMorph}}) {
             if (!marker.empty() && morphInterface->HasBodyMorph(a_actor, marker.c_str(), "OBody")) {
-                markers.push_back(marker);
+                markers.emplace_back(marker, GetMorph(a_actor, marker.c_str()));
             }
         }
 
         morphInterface->ClearBodyMorphKeys(a_actor, "OBody");
         morphInterface->ClearBodyMorphKeys(a_actor, "OClothe");
 
-        for (const auto& marker : markers) {
-            SetMorph(a_actor, marker.c_str(), "OBody", 1.0F);
+        for (const auto& [marker, value] : markers) {
+            SetMorph(a_actor, marker.c_str(), "OBody", value);
         }
 
         ApplySliderSet(a_actor, a_preset.sliders, "OBody");

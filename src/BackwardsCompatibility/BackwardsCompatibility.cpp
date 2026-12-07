@@ -157,6 +157,7 @@ namespace BackwardsCompatibility {
         const RE::BSScript::ObjectTypeInfo::GlobalFuncInfo* globalFunctionsEnd = globalFunctions + globalFunctionCount;
 
         uint32_t found = 0;
+        const std::uintptr_t unboundStubVtable{RE::VTABLE_BSScript__Internal__NativeFunctionStub[0].address()};
 
         for (auto globalFunction = globalFunctions; globalFunction < globalFunctionsEnd; ++globalFunction) {
             if (found == 0b111) {
@@ -165,7 +166,13 @@ namespace BackwardsCompatibility {
 
             const RE::BSTSmartPointer<RE::BSScript::IFunction>& function = globalFunction->func;
 
-            if (!function->GetIsNative()) {
+            if (!function || !function->GetIsNative()) {
+                continue;
+            }
+
+            if (*reinterpret_cast<const std::uintptr_t*>(function.get()) == unboundStubVtable) {
+                logger::warn("StorageUtil::{} has no native code bound, is PapyrusUtil.dll loaded?",
+                             std::string_view{function->GetName().data(), function->GetName().length()});
                 continue;
             }
 
@@ -182,21 +189,24 @@ namespace BackwardsCompatibility {
 
             // This member is protected, so we can't access it nicely,
             // but its offset is the same across every versions of Skyrim SE>
-            uintptr_t callback = reinterpret_cast<uintptr_t>(function.get()) + 0x50;
+            const std::uintptr_t callback =
+                *reinterpret_cast<const std::uintptr_t*>(reinterpret_cast<std::uintptr_t>(function.get()) + 0x50);
+
+            if (callback == 0) {
+                continue;
+            }
 
             if ("GetStringValue"sv.compare(name) == 0) {
-                functions.getStringValue =
-                    *reinterpret_cast<const decltype(StorageUtilFunctions::getStringValue)*>(callback);
+                functions.getStringValue = reinterpret_cast<decltype(StorageUtilFunctions::getStringValue)>(callback);
                 logger::info("Found StorageUtil::GetStringValue: {:#018x}", callback);
                 found |= 1 << 0;
             } else if ("debug_GetStringKeysCount"sv.compare(name) == 0) {
                 functions.getStringKeyCount =
-                    *reinterpret_cast<const decltype(StorageUtilFunctions::getStringKeyCount)*>(callback);
+                    reinterpret_cast<decltype(StorageUtilFunctions::getStringKeyCount)>(callback);
                 logger::info("Found StorageUtil::debug_GetStringKeysCount: {:#018x}", callback);
                 found |= 1 << 1;
             } else if ("debug_GetStringKey"sv.compare(name) == 0) {
-                functions.getNthStringKey =
-                    *reinterpret_cast<const decltype(StorageUtilFunctions::getNthStringKey)*>(callback);
+                functions.getNthStringKey = reinterpret_cast<decltype(StorageUtilFunctions::getNthStringKey)>(callback);
                 logger::info("Found StorageUtil::debug_GetStringKey: {:#018x}", callback);
                 found |= 1 << 2;
             }

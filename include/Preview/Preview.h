@@ -125,9 +125,10 @@ namespace Preview {
 
         // The camera as the preview found it, put back when it ends
         struct CameraBackup {
-            // Whether the preview switched to the free camera, it switches back then
-            // Otherwise the free camera was on already, and is put back where it was
-            bool switched{};
+            // The camera the preview switched from
+            RE::BSTSmartPointer<RE::TESCameraState> previous;
+            // When it was the free camera, it's put back where it was
+            bool freeCamera{};
             RE::NiPoint3 translation;
             RE::BSTPoint2<float> rotation;
             std::optional<ThirdPersonBackup> thirdPerson;

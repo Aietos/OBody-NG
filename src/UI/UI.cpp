@@ -8,7 +8,9 @@
 #include "UI/PreviewPanel.h"
 #include "UI/Util.h"
 #include "UI/Widgets.h"
+#include "Body/Body.h"
 #include "Body/Event.h"
+#include "Body/MorphCheck.h"
 #include "API/OSkin.h"
 #include "Preview/Preview.h"
 
@@ -17,6 +19,7 @@ namespace {
     std::atomic_bool g_previewEnabled{true};
 
     bool g_closeAfterTextInput{false};
+    bool g_closeOnBackRelease{false};
 
     constexpr auto kNumKeyboardKeys{static_cast<std::uint32_t>(SKSE::InputMap::kMacro_NumKeyboardKeys)};
     constexpr auto kNumMouseButtons{static_cast<std::uint32_t>(SKSE::InputMap::kMacro_NumMouseButtons)};
@@ -117,6 +120,99 @@ namespace {
         }
     }
 
+    long long NowMillis() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
+
+    enum class OpenBlock { kNone, kGameMenu, kNeedsPause };
+
+    bool g_holdsVRPause{false};
+
+    OpenBlock GetOpenBlock() {
+        auto* const ui{RE::UI::GetSingleton()};
+
+        if (!ui) return OpenBlock::kNone;
+
+        if (ui->IsMenuOpen(RE::Console::MENU_NAME)) return OpenBlock::kGameMenu;
+
+        if (!REL::Module::IsVR()) return ui->GameIsPaused() ? OpenBlock::kGameMenu : OpenBlock::kNone;
+
+        if (g_holdsVRPause || ui->IsMenuOpen(RE::TweenMenu::MENU_NAME) || ui->IsMenuOpen(RE::JournalMenu::MENU_NAME)) {
+            return OpenBlock::kNone;
+        }
+
+        return ui->GameIsPaused() ? OpenBlock::kGameMenu : OpenBlock::kNeedsPause;
+    }
+
+    void HoldVRPause() {
+        auto* const ui{RE::UI::GetSingleton()};
+        auto* const controlMap{RE::ControlMap::GetSingleton()};
+
+        if (!ui || !controlMap) return;
+
+        ++ui->numPausesGame;
+        controlMap->PushInputContext(RE::UserEvents::INPUT_CONTEXT_ID::kMenuMode);
+        g_holdsVRPause = true;
+        logger::info("VR: the game is paused for the menu and in menu controls, {} pauses now", ui->numPausesGame);
+    }
+
+    void ReleaseVRPause() {
+        auto* const ui{RE::UI::GetSingleton()};
+        auto* const controlMap{RE::ControlMap::GetSingleton()};
+
+        if (!g_holdsVRPause || !ui || !controlMap) return;
+
+        g_holdsVRPause = false;
+
+        if (ui->numPausesGame > 0) {
+            --ui->numPausesGame;
+        }
+
+        controlMap->PopInputContext(RE::UserEvents::INPUT_CONTEXT_ID::kMenuMode);
+        logger::info("VR: the menu closed, its pause and menu controls were let go, {} pauses now", ui->numPausesGame);
+    }
+
+    void OpenMenu() {
+        if (GetOpenBlock() == OpenBlock::kNeedsPause && !g_holdsVRPause) {
+            HoldVRPause();
+        }
+
+        UI::PresetList::Window->IsOpen = true;
+    }
+
+    // Other mods bind the same key with Shift, Ctrl or Alt, such as Open Animation Replacer's Shift+O
+    bool IsModifierHeld(const RE::ButtonEvent& a_button) {
+        constexpr std::array<std::uint32_t, 6> modifiers{0x2A, 0x36, 0x1D, 0x9D, 0x38, 0xB8};
+        auto* const devices{RE::BSInputDeviceManager::GetSingleton()};
+        auto* const keyboard{devices ? devices->GetKeyboard() : nullptr};
+
+        if (!keyboard || a_button.GetDevice() == RE::INPUT_DEVICE::kGamepad ||
+            std::ranges::contains(modifiers, ToMacroKeyCode(a_button))) {
+            return false;
+        }
+
+        return std::ranges::any_of(modifiers, [&](const auto a_key) { return keyboard->IsPressed(a_key); });
+    }
+
+    bool IsMenuNavigationButton(const std::uint32_t a_keyCode) {
+        namespace Map = SKSE::InputMap;
+
+        switch (a_keyCode) {
+            case Map::kGamepadButtonOffset_DPAD_UP:
+            case Map::kGamepadButtonOffset_DPAD_DOWN:
+            case Map::kGamepadButtonOffset_DPAD_LEFT:
+            case Map::kGamepadButtonOffset_DPAD_RIGHT:
+            case Map::kGamepadButtonOffset_A:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    bool g_hotkeyHeld{false};
+
     bool __stdcall OnHotkeyInput(RE::InputEvent* a_event) {
         if (!a_event) {
             return false;
@@ -132,30 +228,49 @@ namespace {
             return false;
         }
 
-        if (auto* button = a_event->AsButtonEvent()) {
-            if (button->IsDown() && ToMacroKeyCode(*button) == scanCode) {
-                if (!UI::PresetList::Window) {
-                    return false;
-                }
+        auto* const button{a_event->AsButtonEvent()};
 
-                if (IsGameTextEntryActive()) {
-                    return false;
-                }
-
-                const bool isCurrentlyOpen = UI::PresetList::Window->IsOpen.load();
-
-                if (!isCurrentlyOpen) {
-                    auto* ui = RE::UI::GetSingleton();
-                    if (ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::Console::MENU_NAME))) {
-                        return false;
-                    }
-                }
-
-                UI::PresetList::Window->IsOpen = !isCurrentlyOpen;
-            }
+        if (!button || ToMacroKeyCode(*button) != scanCode) {
+            return false;
         }
-        return false;
+
+        if (g_hotkeyHeld && !button->IsDown()) {
+            if (button->IsUp()) {
+                g_hotkeyHeld = false;
+            }
+
+            return true;
+        }
+
+        g_hotkeyHeld = false;
+
+        if (!button->IsDown() || !UI::PresetList::Window || IsGameTextEntryActive() || IsModifierHeld(*button)) {
+            return false;
+        }
+
+        if (UI::PresetList::Window->IsOpen.load()) {
+            if (IsMenuNavigationButton(scanCode)) {
+                return false;
+            }
+
+            UI::PresetList::Window->IsOpen = false;
+            g_hotkeyHeld = true;
+
+            return true;
+        }
+
+        if (GetOpenBlock() == OpenBlock::kGameMenu) {
+            return false;
+        }
+
+        OpenMenu();
+        g_hotkeyHeld = true;
+
+        return true;
     }
+
+    std::atomic<long long> g_frameworkOpenedAt{0};
+    std::atomic_bool g_openedFromSection{false};
 
     void __stdcall OnMenuFrameworkEvent(const SKSEMenuFramework::Model::EventType a_type) {
         // The window can be closed without rendering again, by the hotkey or by SKSE Menu Framework itself
@@ -164,11 +279,65 @@ namespace {
             RestoreAutoVanity();
         }
 
+        if (a_type == SKSEMenuFramework::Model::EventType::kOpenMenu) {
+            g_frameworkOpenedAt = NowMillis();
+            g_openedFromSection = false;
+        }
+
         if (a_type == SKSEMenuFramework::Model::EventType::kCloseMenu) {
             UI::PreviewPanel::OnMenuClosed();
         }
 
         Preview::Session::GetInstance().RunWaitingIfTimeRuns();
+
+        // RaceMenu weight slider changes the player's body as it's dragged, make sure the preset follows those changes
+        if (a_type == SKSEMenuFramework::Model::EventType::kBeforeRender) {
+            Body::MorphCheck::Update();
+
+            if (auto* const ui{RE::UI::GetSingleton()}; ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
+                Body::OBody::GetInstance().UpdateForWeight(RE::PlayerCharacter::GetSingleton(), "in RaceMenu", true);
+            }
+        }
+
+        if (g_holdsVRPause && UI::PresetList::Window && !UI::PresetList::Window->IsOpen.load() &&
+            !SKSEMenuFramework::IsAnyBlockingWindowOpened()) {
+            ReleaseVRPause();
+        }
+    }
+
+    void OpenFromFramework() {
+        OpenMenu();
+
+        if (auto* const framework{SKSEMenuFramework::GetMainWindow()}) {
+            framework->IsOpen = false;
+        }
+    }
+
+    long long g_lastSectionRender{0};
+
+    void __stdcall RenderSectionItem() {
+        if (!UI::PresetList::Window) return;
+
+        const auto now{NowMillis()};
+        const bool justPicked{now - g_lastSectionRender > 200};
+
+        g_lastSectionRender = now;
+
+        if (GetOpenBlock() == OpenBlock::kGameMenu) {
+            ImGuiMCP::TextWrapped("%s", UI::Translations::Get("obody_open_while_running").c_str());
+
+            return;
+        }
+
+        if (justPicked && now - g_frameworkOpenedAt.load() > 300 && !g_openedFromSection.exchange(true)) {
+            OpenFromFramework();
+
+            return;
+        }
+
+        if (ImGuiMCP::Button(UI::Translations::Get("obody_open_menu").c_str())) {
+            OpenFromFramework();
+        }
     }
 
     RE::ActorHandle g_openFor;
@@ -244,7 +413,7 @@ bool UI::PresetList::OpenFor(RE::Actor* a_actor, const OBody::API::MenuState* a_
     }
 
     g_openFor = a_actor->GetHandle();
-    Window->IsOpen = true;
+    OpenMenu();
     logger::info("The preset menu opens on {} for another mod", a_actor->GetDisplayFullName());
 
     if (a_state) {
@@ -277,6 +446,10 @@ void UI::Register() {
     }
 
     PresetList::Window = SKSEMenuFramework::AddWindow(PresetList::Render);
+
+    // Also opens from SKSE Menu Framework's own menu, for when there's no key
+    SKSEMenuFramework::SetSection("OBody");
+    SKSEMenuFramework::AddSectionItem(UI::Translations::Get("obody_section_item"), RenderSectionItem);
 
     static auto* inputHandle = SKSEMenuFramework::AddInputEvent(OnHotkeyInput);
     static auto* menuEventHandle = SKSEMenuFramework::AddEvent(OnMenuFrameworkEvent, 0.0f);
@@ -334,19 +507,37 @@ void __stdcall UI::PresetList::Render() {
 
     if (justOpened) {
         g_closeAfterTextInput = false;
+        g_closeOnBackRelease = false;
         ImGuiMCP::SetScrollY(0.0f);
         PresetsTab::Reset();
         ConfigTabs::Reset();
         ConfigEditor::Reset();
 
-        RE::Actor* crosshairActor{Event::OBodyEventHandler::GetSingleton()->GetCurrentCrosshairActor().get()};
+        auto* const events{Event::OBodyEventHandler::GetSingleton()};
+        const auto crosshairActor{events->GetCurrentCrosshairActor()};
+        const auto actorBeforePause{crosshairActor ? RE::NiPointer<RE::Actor>{} : events->GetActorBeforePause()};
+
         if (openFor) {
             SelectTarget(openFor, true);
-        } else if (Util::IsPresetTarget(crosshairActor)) {
-            SelectTarget(crosshairActor, true);
+        } else if (Util::IsPresetTarget(crosshairActor.get())) {
+            SelectTarget(crosshairActor.get(), true);
+        } else if (Util::IsPresetTarget(actorBeforePause.get())) {
+            SelectTarget(actorBeforePause.get(), true);
         } else {
             SelectTarget(RE::PlayerCharacter::GetSingleton(), true);
         }
+
+        auto* const ui{RE::UI::GetSingleton()};
+        const auto target{g_target.get()};
+
+        logger::info(
+            "Menu: opened on {}, the crosshair is on {}{}, the game is {}{}{}",
+            target ? target->GetDisplayFullName() : "nobody",
+            crosshairActor ? crosshairActor->GetDisplayFullName() : "nobody",
+            actorBeforePause ? std::format(" ({} was before the pause)", actorBeforePause->GetDisplayFullName()) : "",
+            ui && ui->GameIsPaused() ? "paused" : "running",
+            ui && ui->IsMenuOpen(RE::TweenMenu::MENU_NAME) ? ", the Tween Menu is open" : "",
+            ui && ui->IsMenuOpen(RE::JournalMenu::MENU_NAME) ? ", the Journal Menu is open" : "");
 
         GamepadCamera::OnMenuOpened();
     } else if (openFor) {
@@ -362,18 +553,31 @@ void __stdcall UI::PresetList::Render() {
         isOpen = false;
     }
 
-    if ((ImGuiMCP::IsWindowFocused(ImGuiMCP::ImGuiFocusedFlags_RootAndChildWindows) ||
-         PreviewPanel::IsOverlayFocused()) &&
-        ImGuiMCP::IsKeyPressed(ImGuiMCP::ImGuiKey_Escape, false)) {
+    // The gamepad's B closes the menu as Esc does
+    const bool focused{ImGuiMCP::IsWindowFocused(ImGuiMCP::ImGuiFocusedFlags_RootAndChildWindows) ||
+                       PreviewPanel::IsOverlayFocused()};
+    const bool escape{focused && ImGuiMCP::IsKeyPressed(ImGuiMCP::ImGuiKey_Escape, false)};
+    const bool gamepadBack{focused && ImGuiMCP::IsKeyPressed(ImGuiMCP::ImGuiKey_GamepadFaceRight, false)};
+
+    if (escape || gamepadBack) {
+        g_closeOnBackRelease = false;
+
         if (ImGuiMCP::IsPopupOpen("", ImGuiMCP::ImGuiPopupFlags_AnyPopup) || Widgets::WasComboOpen()) {
             ImGuiMCP::ClearActiveID();
             Widgets::CloseOpenCombo();
         } else if (ImGuiMCP::IsAnyItemActive()) {
             ImGuiMCP::ClearActiveID();
-            g_closeAfterTextInput = true;
-        } else {
+            (escape ? g_closeAfterTextInput : g_closeOnBackRelease) = true;
+        } else if (escape) {
             isOpen = false;
+        } else {
+            g_closeOnBackRelease = true;
         }
+    }
+
+    if (g_closeOnBackRelease && ImGuiMCP::IsKeyReleased(ImGuiMCP::ImGuiKey_GamepadFaceRight)) {
+        g_closeOnBackRelease = false;
+        isOpen = false;
     }
 
     // The NPC picked may have been unloaded or deleted since
