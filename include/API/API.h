@@ -89,9 +89,10 @@ namespace OBody::API {
         update the API without breaking SKSE plugins that were compiled for older versions.
 
         v2 appends `OpenPresetMenu`, `GetPreviewCopyTarget` and `GetAllPresetNames` to `IPluginInterface`. Request v2
-        to use them
+        to use them.
+        v3 appends `SetPresetMenuHotkeySuppressed`.
     */
-    enum class PluginAPIVersion { Invalid = 0, v1 = 1, v2 = 2, Latest = v2 };
+    enum class PluginAPIVersion { Invalid = 0, v1 = 1, v2 = 2, v3 = 3, Latest = v3 };
 
     /** Added in v2. How another mod's menu showed the NPC it opens OBody's preset menu on, so OBody's preview
         shows them the same way. `size` is `sizeof(MenuState)`, so fields can be added at the end. */
@@ -300,6 +301,12 @@ namespace OBody::API {
             The `string_view`s stay valid for as long as the ones `GetPresetNames` gives. */
         virtual size_t GetAllPresetNames(bool female, std::string_view* buffer, size_t bufferLength, size_t offset = 0,
                                          size_t limit = (std::numeric_limits<size_t>::max)()) = 0;
+
+        /** Added in v3. Suppress OBody's preset menu hotkey without changing the user's binding.
+            The hotkey stays suppressed while any interface requests it. Pass false to release this interface's
+            request. Requests last until released or the game process exits, and are not saved.
+            Other ways of opening and closing the menu, including OpenPresetMenu, are unaffected. */
+        virtual void SetPresetMenuHotkeySuppressed(bool suppressed) = 0;
     };
 
     /** This is an interface for receiving events from OBody regarding
