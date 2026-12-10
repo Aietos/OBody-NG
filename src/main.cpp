@@ -72,9 +72,10 @@ namespace {
                 auto requestedVersion = request->version;
 
                 switch (requestedVersion) {
-                    // Version 2 only adds methods at the end, so it's the same interface
+                    // New versions only append methods, so all versions share this implementation.
                     case Version::v1:
-                    case Version::v2: {
+                    case Version::v2:
+                    case Version::v3: {
                         auto& obody{Body::OBody::GetInstance()};
                         auto& readinessListener = *request->readinessEventListener;
 
