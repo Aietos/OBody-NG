@@ -266,6 +266,10 @@ namespace OBody::API {
 
         return placed;
     }
+
+    void PluginInterface::SetPresetMenuHotkeySuppressed(const bool a_suppressed) {
+        UI::PresetList::SetHotkeySuppressed(this, a_suppressed);
+    }
 }  // namespace OBody::API
 
 #pragma pop_macro("max")

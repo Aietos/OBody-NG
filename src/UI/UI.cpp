@@ -14,9 +14,19 @@
 #include "API/OSkin.h"
 #include "Preview/Preview.h"
 
+#include <mutex>
+#include <unordered_set>
+
 namespace {
     std::atomic<std::uint32_t> g_hotkeyScanCode{0x18};
+    std::mutex g_hotkeySuppressorsLock;
+    std::unordered_set<const OBody::API::IPluginInterface*> g_hotkeySuppressors;
     std::atomic_bool g_previewEnabled{true};
+
+    bool IsHotkeySuppressed() {
+        std::lock_guard lock(g_hotkeySuppressorsLock);
+        return !g_hotkeySuppressors.empty();
+    }
 
     bool g_closeAfterTextInput{false};
     bool g_closeOnBackRelease{false};
@@ -248,6 +258,10 @@ namespace {
             return false;
         }
 
+        if (IsHotkeySuppressed()) {
+            return false;
+        }
+
         if (UI::PresetList::Window->IsOpen.load()) {
             if (IsMenuNavigationButton(scanCode)) {
                 return false;
@@ -404,6 +418,15 @@ void UI::PresetList::SetHotkeyScanCode(std::uint32_t scanCode) {
 }
 
 std::uint32_t UI::PresetList::GetHotkeyScanCode() { return g_hotkeyScanCode.load(); }
+
+void UI::PresetList::SetHotkeySuppressed(const OBody::API::IPluginInterface* a_interface, const bool a_suppressed) {
+    std::lock_guard lock(g_hotkeySuppressorsLock);
+    if (a_suppressed) {
+        g_hotkeySuppressors.insert(a_interface);
+    } else {
+        g_hotkeySuppressors.erase(a_interface);
+    }
+}
 
 bool UI::PresetList::OpenFor(RE::Actor* a_actor, const OBody::API::MenuState* a_state) {
     if (!Window || !Util::IsPresetTarget(a_actor)) {
