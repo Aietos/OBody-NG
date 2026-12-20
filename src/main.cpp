@@ -194,6 +194,7 @@ namespace {
 
                 Event::InstallHooks();
 
+                Body::OBody::ScanBodyMeshes();
                 obody.CacheSkinMorphFiles();
 
                 return;

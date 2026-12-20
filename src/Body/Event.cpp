@@ -74,7 +74,7 @@ void Event::GenerateWaitingBodies() {
         return;
     }
 
-    SKSE::GetTaskInterface()->AddTask([] {
+    Body::QueueMorphTask([] {
         // Another save may have started loading since
         const auto& obody{Body::OBody::GetInstance()};
         if (!CanDistribute(obody)) {
@@ -137,7 +137,7 @@ RE::BSEventNotifyControl Event::OBodyEventHandler::ProcessEvent(const SKSE::NiNo
         return RE::BSEventNotifyControl::kContinue;
     }
 
-    SKSE::GetTaskInterface()->AddTask([handle = actor->GetHandle()] {
+    Body::QueueMorphTask([handle = actor->GetHandle()] {
         const auto actor{handle.get()};
 
         if (actor && !Preview::Session::GetInstance().IsPreviewing(actor.get())) {

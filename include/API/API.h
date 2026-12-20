@@ -303,9 +303,9 @@ namespace OBody::API {
                                          size_t limit = (std::numeric_limits<size_t>::max)()) = 0;
 
         /** Added in v3. Suppress OBody's preset menu hotkey without changing the user's binding.
-            The hotkey stays suppressed while any interface requests it. Pass false to release this interface's
-            request. Requests last until released or the game process exits, and are not saved.
-            Other ways of opening and closing the menu, including OpenPresetMenu, are unaffected. */
+            The hotkey stays suppressed while any mod requests it, each mod counted once by its SKSE plugin name.
+            Pass false to release your mod's request. Requests last until released or the game process exits, and are
+            not saved. Other ways of opening and closing the menu, including OpenPresetMenu, are unaffected. */
         virtual void SetPresetMenuHotkeySuppressed(bool suppressed) = 0;
     };
 

@@ -12,7 +12,8 @@ namespace UI {
         void SetHotkeyScanCode(std::uint32_t scanCode);
 
         std::uint32_t GetHotkeyScanCode();
-        void SetHotkeySuppressed(const OBody::API::IPluginInterface* a_interface, bool a_suppressed);
+        // Each mod that suppresses the hotkey is counted once, by its SKSE plugin name
+        void SetHotkeySuppressed(std::string_view a_mod, bool a_suppressed);
 
         void SetPreviewEnabled(bool a_enabled);
         bool IsPreviewEnabled();

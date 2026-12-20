@@ -427,83 +427,11 @@ namespace Preview {
         ResetActor();
     }
 
-    void Session::RunWhenMenuCloses(const RE::FormID a_key, std::function<void()> a_func) {
-        std::lock_guard lock{lock_};
-
-        if (const auto waiting{std::ranges::find(onMenuClosed_, a_key, &decltype(onMenuClosed_)::value_type::first)};
-            waiting != onMenuClosed_.end()) {
-            logger::info("Preview: {:08X} changed again, only the last change is announced as the menu closes", a_key);
-            waiting->second = std::move(a_func);
-            return;
-        }
-
-        onMenuClosed_.emplace_back(a_key, std::move(a_func));
-    }
-
-    void Session::OnMenuClosed() {
-        std::vector<std::pair<RE::FormID, std::function<void()>>> ready;
-        {
-            std::lock_guard lock{lock_};
-            ready.swap(onMenuClosed_);
-        }
-        if (ready.empty()) return;
-
-        logger::info("Preview: the menu closed, {} things wait for time to run", ready.size());
-
-        {
-            std::lock_guard lock{waitingLock_};
-
-            // Only the last change of each actor is announced, as in RunWhenMenuCloses
-            for (auto& [key, func] : ready) {
-                const auto waiting{std::ranges::find(waitingForTime_, key, &decltype(ready)::value_type::first)};
-
-                if (waiting != waitingForTime_.end()) {
-                    waiting->second = std::move(func);
-                } else {
-                    waitingForTime_.emplace_back(key, std::move(func));
-                }
-            }
-
-            hasWaitingForTime_ = true;
-        }
-
-        RunWaitingIfTimeRuns();
-    }
-
-    void Session::RunWaitingIfTimeRuns() {
-        if (!hasWaitingForTime_.load() || RE::Main::GetSingleton()->GetRuntimeData().freezeTime) return;
-
-        std::vector<std::pair<RE::FormID, std::function<void()>>> ready;
-
-        {
-            std::lock_guard lock{waitingLock_};
-            ready.swap(waitingForTime_);
-            hasWaitingForTime_ = false;
-        }
-
-        if (ready.empty()) return;
-
-        SKSE::GetTaskInterface()->AddTask([ready{std::move(ready)}] {
-            logger::info("Time is running again, sending events", ready.size());
-
-            for (const auto& func : ready | std::views::values) {
-                func();
-            }
-        });
-    }
-
     void Session::Abandon() {
         std::lock_guard lock{lock_};
 
-        // What waited for the menu to close, and the disabled copies, were references that are going away
-        onMenuClosed_.clear();
+        // The disabled copies were references that are going away
         disabledCopies_.clear();
-
-        {
-            std::lock_guard waitingLock{waitingLock_};
-            waitingForTime_.clear();
-            hasWaitingForTime_ = false;
-        }
 
         if (!sceneActive_) return;
 
@@ -1310,7 +1238,7 @@ namespace Preview {
         // The inventory changes at once, but the game builds the worn 3D for it as the actor updates, which they
         // don't while time is frozen, so the clothes stayed on screen until the menu closed. The 3D is rebuilt in the
         // game's task phase, as SKSE does for QueueNiNodeUpdate. Racemenu morphs the pieces as they're attached
-        SKSE::GetTaskInterface()->AddTask([this, handle{actor_->GetHandle()}] {
+        Body::QueueMorphTask([this, handle{actor_->GetHandle()}] {
             const auto actor{handle.get()};
             if (!actor || !actor->Is3DLoaded()) return;
 

@@ -7,10 +7,11 @@
 
 namespace Body {
     inline SKSE::RegistrationSet<RE::Actor*, std::string> OnActorGenerated("OnActorGenerated"sv);
-    inline SKSE::RegistrationSet<RE::Actor*, std::string> OnActorPresetChangedWithoutGeneration(
-        "OnActorPresetChangedWithoutGeneration"sv);
     inline SKSE::RegistrationSet<RE::Actor*> OnActorNaked("OnActorNaked"sv);
     inline SKSE::RegistrationSet<RE::Actor*> OnActorRemovingClothes("OnActorRemovingClothes"sv);
+
+    // VR uses a UI task, since RaceMenu VR's parallel morphing deadlocks when morphs are applied in an SKSE task
+    void QueueMorphTask(std::function<void()> a_task);
 
     class OBody {
     public:
@@ -23,6 +24,7 @@ namespace Body {
         static OBody& GetInstance();
 
         bool SetMorphInterface(SKEE::IBodyMorphInterface* a_morphInterface);
+        static void ScanBodyMeshes();
         void CacheSkinMorphFiles() const;
 
         void SetMorph(RE::Actor* a_actor, const char* a_morphName, const char* a_key, float a_value) const;
@@ -45,7 +47,7 @@ namespace Body {
 
         void ApplySlider(RE::Actor* a_actor, const PresetManager::Slider& a_slider, const char* a_key,
                          float a_weight) const;
-        void ApplySliderSet(RE::Actor* a_actor, PresetManager::SliderSet& a_sliders, const char* a_key) const;
+        void ApplySliderSet(RE::Actor* a_actor, const PresetManager::SliderSet& a_sliders, const char* a_key) const;
         // a_actorPreset: the preset the refit is picked for, the one assigned to the actor when it's null
         bool ApplyClothePreset(RE::Actor* a_actor, bool a_onlyIfChanged = false, bool a_removingArmor = false,
                                const RE::TESForm* a_changedArmor = nullptr,
@@ -92,6 +94,7 @@ namespace Body {
         static bool IsNaked(RE::Actor* a_actor, bool a_removingArmor, const RE::TESForm* a_equippedArmor);
         static bool IsRemovingClothes(RE::Actor* a_actor, bool a_removingArmor, const RE::TESForm* a_equippedArmor);
         static bool IsFemale(RE::Actor* a_actor);
+        static std::optional<PresetManager::BodyType> GetBodyType(RE::Actor* a_actor);
         static bool IsUBE(RE::Actor* a_actor);
         bool IsProcessed(RE::Actor* a_actor) const;
         bool IsBlacklisted(RE::Actor* a_actor) const;
@@ -161,7 +164,6 @@ namespace Body {
         bool setNippleRand = true;
         bool setGenitalRand = true;
         bool setLegacyStorageUtilUsageEnabled = false;
-        bool setForcePresetApplicationImmediate = false;
 
         std::string distributionKey;
         // Whether distributionKey is the one of the save being played. It's set when the cosave is read, or, for saves

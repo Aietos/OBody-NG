@@ -47,5 +47,7 @@ namespace OBody::API {
     private:
         // The version asked for, every version gets the same methods
         ::OBody::API::PluginAPIVersion version_;
+        // The SKSE plugin that asked for this interface
+        std::string sender_;
     };
 }  // namespace OBody::API

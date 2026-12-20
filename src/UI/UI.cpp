@@ -14,19 +14,12 @@
 #include "API/OSkin.h"
 #include "Preview/Preview.h"
 
-#include <mutex>
-#include <unordered_set>
+#include <boost/unordered/concurrent_flat_set.hpp>
 
 namespace {
     std::atomic<std::uint32_t> g_hotkeyScanCode{0x18};
-    std::mutex g_hotkeySuppressorsLock;
-    std::unordered_set<const OBody::API::IPluginInterface*> g_hotkeySuppressors;
+    boost::concurrent_flat_set<std::string> g_hotkeySuppressors;
     std::atomic_bool g_previewEnabled{true};
-
-    bool IsHotkeySuppressed() {
-        std::lock_guard lock(g_hotkeySuppressorsLock);
-        return !g_hotkeySuppressors.empty();
-    }
 
     bool g_closeAfterTextInput{false};
     bool g_closeOnBackRelease{false};
@@ -258,7 +251,7 @@ namespace {
             return false;
         }
 
-        if (IsHotkeySuppressed()) {
+        if (!g_hotkeySuppressors.empty()) {
             return false;
         }
 
@@ -297,12 +290,6 @@ namespace {
             g_frameworkOpenedAt = NowMillis();
             g_openedFromSection = false;
         }
-
-        if (a_type == SKSEMenuFramework::Model::EventType::kCloseMenu) {
-            UI::PreviewPanel::OnMenuClosed();
-        }
-
-        Preview::Session::GetInstance().RunWaitingIfTimeRuns();
 
         // RaceMenu weight slider changes the player's body as it's dragged, make sure the preset follows those changes
         if (a_type == SKSEMenuFramework::Model::EventType::kBeforeRender) {
@@ -419,12 +406,13 @@ void UI::PresetList::SetHotkeyScanCode(std::uint32_t scanCode) {
 
 std::uint32_t UI::PresetList::GetHotkeyScanCode() { return g_hotkeyScanCode.load(); }
 
-void UI::PresetList::SetHotkeySuppressed(const OBody::API::IPluginInterface* a_interface, const bool a_suppressed) {
-    std::lock_guard lock(g_hotkeySuppressorsLock);
-    if (a_suppressed) {
-        g_hotkeySuppressors.insert(a_interface);
-    } else {
-        g_hotkeySuppressors.erase(a_interface);
+void UI::PresetList::SetHotkeySuppressed(const std::string_view a_mod, const bool a_suppressed) {
+    const bool changed{a_suppressed ? g_hotkeySuppressors.emplace(a_mod)
+                                    : g_hotkeySuppressors.erase(std::string{a_mod}) > 0};
+
+    if (changed) {
+        logger::info("Hotkey: {} {} the preset menu hotkey", a_mod,
+                     a_suppressed ? "suppressed" : "no longer suppresses");
     }
 }
 
