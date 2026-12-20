@@ -6,7 +6,6 @@ int setNippleSlidersORefitEnabled
 int setNippleRandomization
 int setGenitalRandomization
 int setPresetListKey
-int setForcePresetApplicationImmediate
 int setEnableLegacyStorageUtilUsage
 
 
@@ -31,7 +30,6 @@ event OnPageReset(string page)
 	setNippleSlidersORefitEnabled = AddToggleOption("$obody_option_nipple_sliders_orefit", OBody.NippleSlidersORefitEnabled)
 	setNippleRandomization = AddToggleOption("$obody_option_nipple", OBody.NippleRandEnabled)
 	setGenitalRandomization = AddToggleOption("$obody_option_genitals", OBody.GenitalRandEnabled)
-	setForcePresetApplicationImmediate = AddToggleOption("$obody_option_force_preset_application_immediate", OBody.ForcePresetApplicationImmediate)
 	setEnableLegacyStorageUtilUsage = AddToggleOption("$obody_option_legacy_storage_util_usage", OBody.LegacyStorageUtilUsageEnabled)
 
 	AddEmptyOption()
@@ -65,10 +63,6 @@ event OnOptionSelect(int option)
 		OBody.GenitalRandEnabled = !OBody.GenitalRandEnabled
 		OBodyNative.SetGenitalRand(OBody.GenitalRandEnabled)
 		SetToggleOptionValue(setGenitalRandomization, OBody.GenitalRandEnabled)
-	elseif (option == setForcePresetApplicationImmediate)
-		OBody.ForcePresetApplicationImmediate = !OBody.ForcePresetApplicationImmediate
-		SetToggleOptionValue(setForcePresetApplicationImmediate, OBody.ForcePresetApplicationImmediate)
-		OBodyNative.SetForcePresetApplicationImmediate(OBody.ForcePresetApplicationImmediate)
 	elseif (option == setEnableLegacyStorageUtilUsage)
 		OBody.LegacyStorageUtilUsageEnabled = !OBody.LegacyStorageUtilUsageEnabled
 		OBodyNative.SetLegacyStorageUtilUsageEnabled(OBody.LegacyStorageUtilUsageEnabled)
@@ -113,8 +107,6 @@ event OnOptionHighlight(int option)
 		SetInfoText("$obody_highlight_preset_key")
 	elseif (option == setNippleSlidersORefitEnabled)
 		SetInfoText("$obody_highlight_nipple_sliders_orefit")
-	elseif (option == setForcePresetApplicationImmediate)
-		SetInfoText("$obody_highlight_force_application_immediate")
 	elseif (option == setEnableLegacyStorageUtilUsage)
 		SetInfoText("$obody_highlight_legacy_storage_util_usage")
 	endif

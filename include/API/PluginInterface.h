@@ -42,9 +42,12 @@ namespace OBody::API {
         virtual Actor* GetPreviewCopyTarget(Actor* actor) override;
         virtual size_t GetAllPresetNames(bool female, std::string_view* buffer, size_t bufferLength, size_t offset,
                                          size_t limit) override;
+        virtual void SetPresetMenuHotkeySuppressed(bool suppressed) override;
 
     private:
         // The version asked for, every version gets the same methods
         ::OBody::API::PluginAPIVersion version_;
+        // The SKSE plugin that asked for this interface
+        std::string sender_;
     };
 }  // namespace OBody::API

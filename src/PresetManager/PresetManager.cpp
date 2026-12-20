@@ -55,31 +55,68 @@ namespace PresetManager {
         data_ = allData_.back().get();
     }
 
-    // Necoco builds to UBE's body files, and its own sliders are named "Necoco_..."
-    bool HasNecocoFemaleBody() {
-        RE::BSResourceNiBinaryStream stream{R"(Meshes\!UBE\Body\femalebody_tangent.tri)"};
-
-        if (!stream.good()) return false;
-
-        constexpr std::string_view marker{"Necoco_"};
+    std::string ReadGameFile(const char* a_path) {
         std::string data;
+        RE::BSResourceNiBinaryStream stream{a_path};
+
+        if (!stream.good()) return data;
+
         char buffer[65536];
+        std::uint64_t read{0};
 
-        while (true) {
-            std::uint64_t read{0};
+        do {
+            read = 0;
             stream.stream->DoRead(buffer, sizeof(buffer), read);
-
-            if (read == 0) return false;
-
             data.append(buffer, static_cast<std::size_t>(read));
+        } while (read > 0);
 
-            if (data.find(marker) != std::string::npos) return true;
+        return data;
+    }
 
-            // Kept so a name split between two reads is still found
-            if (data.size() >= marker.size()) {
-                data.erase(0, data.size() - marker.size() + 1);
-            }
+    // BodySlide's tri files store each morph name right after a byte with its length
+    bool HasMorph(const std::string_view a_tri, const std::string_view a_name) {
+        std::string marker(1, static_cast<char>(a_name.size()));
+        marker += a_name;
+
+        return a_tri.find(marker) != std::string_view::npos;
+    }
+
+    std::optional<BodyType> GetTriBodyType(const std::string& a_path) {
+        constexpr std::array cbbe{"BreastsNewSH"sv, "BreastTopSlope"sv, "VanillaSSEHi"sv};
+        constexpr std::array unp{"BreastsSH"sv, "BreastsSSH"sv, "BreastGravity"sv};
+
+        const auto tri{ReadGameFile(a_path.c_str())};
+
+        // Necoco's sliders start with "Necoco_" and UBE's end with " n|p" or " p|n"
+        if (tri.find("Necoco_") != std::string::npos) return BodyType::Necoco;
+
+        if (tri.find(" n|p") != std::string::npos || tri.find(" p|n") != std::string::npos) return BodyType::UBE;
+
+        const bool isCBBE{std::ranges::any_of(cbbe, [&](const auto a_name) { return HasMorph(tri, a_name); })};
+        const bool isUNP{std::ranges::any_of(unp, [&](const auto a_name) { return HasMorph(tri, a_name); })};
+
+        if (isCBBE == isUNP) return std::nullopt;
+
+        return isCBBE ? BodyType::CBBE : BodyType::UNP;
+    }
+
+    std::string_view GetBodyName(const BodyType a_body) {
+        switch (a_body) {
+            case BodyType::UNP:
+                return "UNP"sv;
+            case BodyType::UBE:
+                return "UBE"sv;
+            case BodyType::Necoco:
+                return "Necoco"sv;
+            default:
+                return "CBBE"sv;
         }
+    }
+
+    std::optional<BodyType> GetInstalledFemaleBody() {
+        const auto body{GetTriBodyType(R"(Meshes\actors\character\character assets\femalebody.tri)")};
+
+        return body == BodyType::CBBE || body == BodyType::UNP ? body : std::nullopt;
     }
 
     std::unique_ptr<PresetData> GeneratePresets() {
@@ -117,10 +154,13 @@ namespace PresetManager {
             docs.push_back(std::move(doc));
         }
 
-        const bool necoco{HasNecocoFemaleBody()};
+        const auto femaleBody{GetInstalledFemaleBody()};
 
-        if (necoco) {
-            logger::info("The female UBE body is Necoco, female UBE presets will use its slider defaults");
+        if (femaleBody) {
+            logger::info("The female body is {} by its morphs, female presets are read for it",
+                         *femaleBody == BodyType::UNP ? "UNP or BHUNP" : "CBBE or 3BA");
+        } else {
+            logger::info("The female body's morphs don't tell if it's CBBE or UNP, presets are read by their set");
         }
 
         PresetBodyTypes baseBodies;
@@ -132,21 +172,16 @@ namespace PresetManager {
 
             std::string lower{name};
             boost::algorithm::to_lower(lower);
-            const auto body{IsUBEPreset(node) ? BodyType::UBE : GetPresetBodyType(node, node.attribute("set").value())};
-            baseBodies.try_emplace(std::move(lower), body);
+            baseBodies.try_emplace(std::move(lower), GetPresetBodyType(node, femaleBody));
         }
 
         for (const auto& node : nodes) {
-            auto preset = GeneratePreset(node, baseBodies);
+            auto preset = GeneratePreset(node, baseBodies, femaleBody);
             if (!preset) continue;
 
             // The same UBE presets shape both sexes, so they go in both lists
             if (preset->ube || IsFemalePreset(*preset)) {
                 allFemalePresets.push_back(*preset);
-
-                if (preset->ube && necoco) {
-                    allFemalePresets.back().sliders = SliderSetFromNode(node, BodyType::Necoco);
-                }
             }
             if (preset->ube || !IsFemalePreset(*preset)) {
                 allMalePresets.push_back(*preset);
@@ -185,23 +220,18 @@ namespace PresetManager {
         return Parser::JSONParser::GetInstance().GetConfig()->HasPresetsFor(a_female, a_ube);
     }
 
-    BodyType GetPresetBodyType(const pugi::xml_node& a_node, const std::string_view a_set) {
-        constexpr std::array cbbe{"cbbe"sv, "3ba"sv};
+    BodyType GetPresetBodyType(const pugi::xml_node& a_node, const std::optional<BodyType> a_femaleBody) {
+        if (IsUBEPreset(a_node)) return BodyType::UBE;
 
-        if (GetBodyType(a_set) == BodyType::UNP) return BodyType::UNP;
+        const std::string_view set{a_node.attribute("set").value()};
 
-        if (stl::contains(a_set, cbbe)) return BodyType::CBBE;
+        if (a_femaleBody && IsFemaleSet(set)) return *a_femaleBody;
 
-        for (auto& node : a_node) {
-            if (!stl::cmp(node.name(), "Group")) continue;
-
-            if (GetBodyType(node.attribute("name").value()) == BodyType::UNP) return BodyType::UNP;
-        }
-
-        return BodyType::CBBE;
+        return GetBodyType(set);
     }
 
-    std::optional<Preset> GeneratePreset(const pugi::xml_node& a_node, const PresetBodyTypes& a_baseBodies) {
+    std::optional<Preset> GeneratePreset(const pugi::xml_node& a_node, const PresetBodyTypes& a_baseBodies,
+                                         const std::optional<BodyType> a_femaleBody) {
         const std::string_view name{a_node.attribute("name").value()};
 
         if (IsClothedSet(name) && !IsRefitPreset(name)) return {};
@@ -214,7 +244,7 @@ namespace PresetManager {
         const std::string_view body{a_node.attribute("set").value()};
 
         const bool ube{IsUBEPreset(a_node)};
-        auto bodyType{ube ? BodyType::UBE : GetPresetBodyType(a_node, body)};
+        auto bodyType{GetPresetBodyType(a_node, a_femaleBody)};
 
         // A differential refit must be read for the same body as its base preset
         if (!ube && IsRefitPreset(name)) {
@@ -223,8 +253,8 @@ namespace PresetManager {
 
             if (const auto it{a_baseBodies.find(baseName)};
                 it != a_baseBodies.end() && it->second != BodyType::UBE && it->second != bodyType) {
-                logger::info("Refit preset {} is read as {}, like its base preset (its set '{}' and groups tell {})",
-                             name, it->second == BodyType::UNP ? "UNP" : "CBBE", body,
+                logger::info("Refit preset {} is read as {}, like its base preset (its set '{}' tells {})", name,
+                             it->second == BodyType::UNP ? "UNP" : "CBBE", body,
                              bodyType == BodyType::UNP ? "UNP" : "CBBE");
                 bodyType = it->second;
             }
@@ -232,6 +262,14 @@ namespace PresetManager {
 
         Preset preset{name.data(), body.data(), SliderSetFromNode(a_node, bodyType)};
         preset.ube = ube;
+        preset.bodyType = bodyType;
+
+        if (ube) {
+            preset.alternate.emplace(BodyType::Necoco, SliderSetFromNode(a_node, BodyType::Necoco));
+        } else if (IsFemaleSet(body)) {
+            const auto other{bodyType == BodyType::UNP ? BodyType::CBBE : BodyType::UNP};
+            preset.alternate.emplace(other, SliderSetFromNode(a_node, other));
+        }
 
         return preset;
     }
@@ -483,9 +521,11 @@ namespace PresetManager {
         return hasGroup;
     }
 
-    bool IsFemalePreset(const Preset& a_preset) {
+    bool IsFemalePreset(const Preset& a_preset) { return IsFemaleSet(a_preset.body); }
+
+    bool IsFemaleSet(const std::string_view a_set) {
         constexpr std::array body{"himbo"sv, "talos"sv, "sam"sv, "sos"sv, "savren"sv};
-        return !stl::contains(a_preset.body, body);
+        return !stl::contains(a_set, body);
     }
 
     bool IsUBEPreset(const pugi::xml_node& a_node) {
@@ -548,8 +588,8 @@ namespace PresetManager {
             const auto defaults{GetDefaultSliders(a_body)};
             if (const auto it{std::ranges::find(defaults, name, &DefaultSlider::name)}; it != defaults.end()) {
                 const float def{big ? it->bigValue : it->smallValue};
-                logger::info("Preset {}: {} {} is {}, the body's default is {}, so its morph is {}",
-                             a_node.attribute("name").value(), name, size, val, def, val - def);
+                logger::info("Preset {} for {}: {} {} is {}, the body's default is {}, so its morph is {}",
+                             a_node.attribute("name").value(), GetBodyName(a_body), name, size, val, def, val - def);
                 val -= def;
             }
 
@@ -573,7 +613,6 @@ namespace PresetManager {
     }
 
     BodyType GetBodyType(const std::string_view a_body) {
-        constexpr std::array unp{"unp"sv, "coco"sv, "bhunp"sv, "uunp"sv};
-        return stl::contains(a_body, unp) ? BodyType::UNP : BodyType::CBBE;
+        return stl::contains(a_body, "unp"sv) ? BodyType::UNP : BodyType::CBBE;
     }
 }  // namespace PresetManager

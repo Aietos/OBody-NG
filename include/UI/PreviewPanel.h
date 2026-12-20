@@ -37,11 +37,7 @@ namespace UI::PreviewPanel {
     std::vector<Widgets::ControlHint> GetHints(RE::Actor* a_actor);
 
     // a_apply sets the preset
-    // a_announce sends the event for force immediate preset application option
-    void Apply(RE::Actor* a_actor, const std::function<void()>& a_apply, std::function<void()> a_announce);
-
-    // SKSE Menu Framework's menu closed, game's time unfreezes
-    void OnMenuClosed();
+    void Apply(RE::Actor* a_actor, const std::function<void()>& a_apply);
 
     bool IsOverlayFocused();
 

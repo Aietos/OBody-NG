@@ -14,8 +14,11 @@
 #include "API/OSkin.h"
 #include "Preview/Preview.h"
 
+#include <boost/unordered/concurrent_flat_set.hpp>
+
 namespace {
     std::atomic<std::uint32_t> g_hotkeyScanCode{0x18};
+    boost::concurrent_flat_set<std::string> g_hotkeySuppressors;
     std::atomic_bool g_previewEnabled{true};
 
     bool g_closeAfterTextInput{false};
@@ -248,6 +251,10 @@ namespace {
             return false;
         }
 
+        if (!g_hotkeySuppressors.empty()) {
+            return false;
+        }
+
         if (UI::PresetList::Window->IsOpen.load()) {
             if (IsMenuNavigationButton(scanCode)) {
                 return false;
@@ -283,12 +290,6 @@ namespace {
             g_frameworkOpenedAt = NowMillis();
             g_openedFromSection = false;
         }
-
-        if (a_type == SKSEMenuFramework::Model::EventType::kCloseMenu) {
-            UI::PreviewPanel::OnMenuClosed();
-        }
-
-        Preview::Session::GetInstance().RunWaitingIfTimeRuns();
 
         // RaceMenu weight slider changes the player's body as it's dragged, make sure the preset follows those changes
         if (a_type == SKSEMenuFramework::Model::EventType::kBeforeRender) {
@@ -404,6 +405,16 @@ void UI::PresetList::SetHotkeyScanCode(std::uint32_t scanCode) {
 }
 
 std::uint32_t UI::PresetList::GetHotkeyScanCode() { return g_hotkeyScanCode.load(); }
+
+void UI::PresetList::SetHotkeySuppressed(const std::string_view a_mod, const bool a_suppressed) {
+    const bool changed{a_suppressed ? g_hotkeySuppressors.emplace(a_mod)
+                                    : g_hotkeySuppressors.erase(std::string{a_mod}) > 0};
+
+    if (changed) {
+        logger::info("Hotkey: {} {} the preset menu hotkey", a_mod,
+                     a_suppressed ? "suppressed" : "no longer suppresses");
+    }
+}
 
 bool UI::PresetList::OpenFor(RE::Actor* a_actor, const OBody::API::MenuState* a_state) {
     if (!Window || !Util::IsPresetTarget(a_actor)) {

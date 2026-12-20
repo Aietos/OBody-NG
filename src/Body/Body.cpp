@@ -12,6 +12,14 @@ using namespace PresetManager;
 Body::OBody Body::OBody::instance_;
 
 namespace Body {
+    void QueueMorphTask(std::function<void()> a_task) {
+        if (REL::Module::IsVR()) {
+            SKSE::GetTaskInterface()->AddUITask(std::move(a_task));
+        } else {
+            SKSE::GetTaskInterface()->AddTask(std::move(a_task));
+        }
+    }
+
     namespace {
         // Actors that already have an ORefit update queued, see UpdateClothePreset
         boost::concurrent_flat_set<RE::FormID> g_queuedClotheUpdates;
@@ -20,13 +28,106 @@ namespace Body {
         // 3D loads, so OnActorNaked is only sent once it's loaded if they are still naked
         boost::concurrent_flat_set<RE::FormID> g_nakedBeforeLoad3D;
 
-        // Whether the body of a skin, worn by a race, is UBE's. Keyed by the skin's form ID in the upper 32 bits and
-        // the race's in the lower ones. One map per sex, because each sex has its own mesh
-        boost::concurrent_flat_map<std::uint64_t, bool> g_ubeBodies[RE::SEXES::kTotal];
+        // The body of a skin worn by a race. Keyed by the skin's form ID in the upper 32 bits and the race's in the
+        // lower ones. One map per sex, because each sex has its own mesh
+        boost::concurrent_flat_map<std::uint64_t, std::optional<BodyType>> g_skinBodies[RE::SEXES::kTotal];
 
-        // UBE keeps all its body meshes in meshes\!UBE
+        // Body meshes by lowercase path relative to the meshes folder, filled by ScanBodyMeshes
+        boost::concurrent_flat_map<std::string, std::optional<BodyType>> g_meshBodies;
+
+        std::string GetMeshPath(const char* a_model) {
+            std::string path{a_model ? a_model : ""};
+            std::ranges::replace(path, '/', '\\');
+            boost::algorithm::to_lower(path);
+
+            if (path.starts_with("meshes\\")) {
+                path.erase(0, 7);
+            }
+
+            return path;
+        }
+
+        // UBE's own folder, or one named after it like "!UBE - Blue Oni"
+        bool IsUBEPath(const std::string_view a_path) { return a_path.starts_with("!ube"); }
+
+        // BodySlide puts the .tri a mesh is morphed with in its BODYTRI extra data, among the strings at the start
+        std::string GetMeshTri(const std::string& a_path) {
+            RE::BSResourceNiBinaryStream stream{"meshes\\" + a_path};
+
+            if (!stream.good()) return {};
+
+            std::string head(65536, '\0');
+            std::size_t size{0};
+
+            while (size < head.size()) {
+                std::uint64_t read{0};
+                stream.stream->DoRead(head.data() + size, head.size() - size, read);
+
+                if (read == 0) break;
+
+                size += static_cast<std::size_t>(read);
+            }
+
+            head.resize(size);
+
+            // The name is followed by the length of the next string, the .tri's path
+            const auto at{head.find("BODYTRI")};
+
+            if (at == std::string::npos || at + 11 > head.size()) return {};
+
+            std::uint32_t length{0};
+            std::memcpy(&length, head.data() + at + 7, sizeof(length));
+
+            if (length < 5 || length > 260 || at + 11 + length > head.size()) return {};
+
+            auto tri{GetMeshPath(head.substr(at + 11, length).c_str())};
+
+            return tri.ends_with(".tri") ? tri : std::string{};
+        }
+
+        // a_triBodies keeps each .tri's body, since several meshes are often morphed with the same .tri
+        std::optional<BodyType> ReadMeshBodyType(const std::string& a_path,
+                                                 std::map<std::string, std::optional<BodyType>>& a_triBodies) {
+            const auto tri{GetMeshTri(a_path)};
+            std::optional<BodyType> body;
+
+            if (!tri.empty()) {
+                auto known{a_triBodies.find(tri)};
+
+                if (known == a_triBodies.end()) {
+                    known = a_triBodies.emplace(tri, GetTriBodyType("meshes\\" + tri)).first;
+                }
+
+                body = known->second;
+            }
+
+            // A mesh under !UBE is always one of UBE's bodies
+            if (IsUBEPath(a_path)) {
+                return body == BodyType::Necoco ? BodyType::Necoco : BodyType::UBE;
+            }
+
+            return body;
+        }
+
         bool IsUBEMesh(const char* a_model) {
-            return a_model && (stl::contains(a_model, "!UBE\\"sv) || stl::contains(a_model, "!UBE/"sv));
+            const auto path{GetMeshPath(a_model)};
+            std::optional<BodyType> body;
+
+            if (!g_meshBodies.visit(path, [&](const auto& a_entry) { body = a_entry.second; })) return IsUBEPath(path);
+
+            return body == BodyType::UBE || body == BodyType::Necoco;
+        }
+
+        // The first addon of the skin that covers the body slot and is made for the race
+        const char* GetBodyModel(const RE::TESObjectARMO* a_skin, RE::TESRace* a_race, const RE::SEXES::SEX a_sex) {
+            for (const auto* const addon : a_skin->armorAddons) {
+                if (addon && addon->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kBody) &&
+                    addon->IsValidRace(a_race)) {
+                    return addon->bipedModels[a_sex].GetModel();
+                }
+            }
+
+            return nullptr;
         }
 
         // The NPC records an actor's preset can be configured on, most specific first. An actor spawned from a
@@ -84,6 +185,51 @@ namespace Body {
 
     bool OBody::SetMorphInterface(SKEE::IBodyMorphInterface* a_morphInterface) {
         return (morphInterface = a_morphInterface->GetVersion() ? a_morphInterface : nullptr);
+    }
+
+    void OBody::ScanBodyMeshes() {
+        const auto start{std::chrono::steady_clock::now()};
+        auto* const dataHandler{RE::TESDataHandler::GetSingleton()};
+        std::set<std::string> paths;
+
+        const auto addSkin = [&](const RE::TESObjectARMO* a_skin, const RE::TESRace* a_race) {
+            if (!a_skin || !a_race || !a_race->HasKeywordString("ActorTypeNPC")) return;
+
+            for (const auto* const addon : a_skin->armorAddons) {
+                if (!addon || !addon->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kBody)) continue;
+
+                for (const auto sex : {RE::SEXES::kFemale, RE::SEXES::kMale}) {
+                    if (const char* const model{addon->bipedModels[sex].GetModel()}; model && *model) {
+                        paths.insert(GetMeshPath(model));
+                    }
+                }
+            }
+        };
+
+        for (auto* const race : dataHandler->GetFormArray<RE::TESRace>()) {
+            if (race) {
+                addSkin(race->skin, race);
+            }
+        }
+
+        for (const auto* const npc : dataHandler->GetFormArray<RE::TESNPC>()) {
+            if (npc && npc->skin) {
+                addSkin(npc->skin, npc->race);
+            }
+        }
+
+        std::map<std::string, std::optional<BodyType>> triBodies;
+
+        for (const auto& path : paths) {
+            const auto body{ReadMeshBodyType(path, triBodies)};
+            g_meshBodies.insert_or_assign(path, body);
+            logger::info("Body mesh {} is {}", path,
+                         body ? GetBodyName(*body) : "unknown, presets use their own body's sliders on it"sv);
+        }
+
+        logger::info(
+            "Read the body of {} body meshes, morphed with {} .tri files, in {} ms", paths.size(), triBodies.size(),
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
     }
 
     void OBody::CacheSkinMorphFiles() const {
@@ -194,7 +340,7 @@ namespace Body {
             return;
         }
 
-        SKSE::GetTaskInterface()->AddTask([this, formID = a_actor->GetFormID(), actorHandle = a_actor->GetHandle()] {
+        QueueMorphTask([this, formID = a_actor->GetFormID(), actorHandle = a_actor->GetHandle()] {
             g_queuedClotheUpdates.erase(formID);
 
             const auto actor{actorHandle.get()};
@@ -259,7 +405,7 @@ namespace Body {
 
         std::size_t applied{0};
 
-        for (const auto& slider : preset->sliders | std::views::values) {
+        for (const auto& slider : preset->GetSliders(GetBodyType(a_actor)) | std::views::values) {
             if (std::abs(slider.max - slider.min) < 0.0001F) continue;
 
             // Something else set it since, such as the random nipple and genital sliders, which don't follow the weight
@@ -557,15 +703,16 @@ namespace Body {
         morphInterface->ClearBodyMorphKeys(a_actor, "OBody");
         morphInterface->ClearBodyMorphKeys(a_actor, "OClothe");
 
+        const auto body{GetBodyType(a_actor)};
+
         // Apply the preset's sliders
-        ApplySliderSet(a_actor, a_preset.sliders, "OBody");
+        ApplySliderSet(a_actor, a_preset.GetSliders(body), "OBody");
 
         logger::info("Applying preset: {}; index: {}", a_preset.name, a_preset.assignedIndex.value);
 
         if (IsFemale(a_actor)) {
             // Generate random nipple sliders if needed, only for CBBE since they're CBBE sliders
-            if (setNippleRand && !a_preset.ube &&
-                PresetManager::GetBodyType(a_preset.body) == PresetManager::BodyType::CBBE) {
+            if (setNippleRand && !a_preset.ube && body.value_or(a_preset.bodyType) == BodyType::CBBE) {
                 PresetManager::SliderSet set{GenerateRandomNippleSliders()};
                 ApplySliderSet(a_actor, set, "OBody");
             }
@@ -639,7 +786,7 @@ namespace Body {
         morphInterface->SetMorph(a_actor, a_slider.name.c_str(), a_key, val);
     }
 
-    void OBody::ApplySliderSet(RE::Actor* a_actor, PresetManager::SliderSet& a_sliders, const char* a_key) const {
+    void OBody::ApplySliderSet(RE::Actor* a_actor, const PresetManager::SliderSet& a_sliders, const char* a_key) const {
         const float weight{GetWeight(a_actor)};
         for (const auto& slider : a_sliders | std::views::values) ApplySlider(a_actor, slider, a_key, weight);
     }
@@ -662,7 +809,7 @@ namespace Body {
             SetMorph(a_actor, marker.c_str(), "OBody", value);
         }
 
-        ApplySliderSet(a_actor, a_preset.sliders, "OBody");
+        ApplySliderSet(a_actor, a_preset.GetSliders(GetBodyType(a_actor)), "OBody");
         ApplySliderSet(a_actor, a_extraSliders, "OBody");
 
         if (a_clothed && setRefit) {
@@ -681,7 +828,8 @@ namespace Body {
         const bool isFemale = IsFemale(a_actor);
         // The additive refits are added to the body itself, so they must be made for the actor's body: UBE bodies
         // use "UBE Female-Refit..." ones
-        const bool ube = IsUBE(a_actor);
+        const auto body{GetBodyType(a_actor)};
+        const bool ube{body == BodyType::UBE || body == BodyType::Necoco};
         const auto& allPresets{isFemale ? presetData.allFemalePresets : presetData.allMalePresets};
 
         // "Female-Refit" / "Male-Refit", or "UBE Female-Refit" / "UBE Male-Refit"
@@ -750,9 +898,9 @@ namespace Body {
                 set = GenerateClotheSliders(a_actor);
             }
         } else if (differential) {
-            set = MakeRefitDifferential(actorPreset->sliders, refitPreset->sliders);
+            set = MakeRefitDifferential(actorPreset->GetSliders(body), refitPreset->GetSliders(body));
         } else {
-            set = refitPreset->sliders;
+            set = refitPreset->GetSliders(body);
         }
 
         // Compared with the morphs themselves, which are kept in the save, so that NPCs putting their outfit
@@ -1036,36 +1184,45 @@ namespace Body {
 
     bool OBody::IsFemale(RE::Actor* a_actor) { return a_actor->GetActorBase()->GetSex() == RE::SEX::kFemale; }
 
-    bool OBody::IsUBE(RE::Actor* a_actor) {
+    std::optional<BodyType> OBody::GetBodyType(RE::Actor* a_actor) {
         const auto* const base{a_actor->GetActorBase()};
         auto* const race{a_actor->GetRace()};
-        if (!base || !race) return false;
+
+        if (!base || !race) return std::nullopt;
 
         // An NPC's own skin replaces the one of their race
         const auto* const skin{base->skin ? base->skin : race->skin};
-        if (!skin) return false;
+
+        if (!skin) return std::nullopt;
 
         const auto sex{base->GetSex() == RE::SEX::kFemale ? RE::SEXES::kFemale : RE::SEXES::kMale};
         const std::uint64_t key{(static_cast<std::uint64_t>(skin->GetFormID()) << 32) | race->GetFormID()};
 
-        bool ube{false};
-        if (g_ubeBodies[sex].visit(key, [&](const auto& a_entry) { ube = a_entry.second; })) {
-            return ube;
+        std::optional<BodyType> body;
+
+        if (g_skinBodies[sex].visit(key, [&](const auto& a_entry) { body = a_entry.second; })) return body;
+
+        const auto path{GetMeshPath(GetBodyModel(skin, race, sex))};
+
+        if (!path.empty() && !g_meshBodies.visit(path, [&](const auto& a_entry) { body = a_entry.second; })) {
+            body = IsUBEPath(path) ? std::optional{BodyType::UBE} : std::nullopt;
+            g_meshBodies.emplace(path, body);
+            logger::info("Body mesh {} wasn't read while the game loaded, it's taken as {}", path,
+                         body ? GetBodyName(*body) : "the installed body"sv);
         }
 
-        // The body is the first addon of the skin that covers the body slot and is made for the race
-        for (const auto* const addon : skin->armorAddons) {
-            if (addon && addon->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kBody) && addon->IsValidRace(race)) {
-                ube = IsUBEMesh(addon->bipedModels[sex].GetModel());
-                break;
-            }
+        if (g_skinBodies[sex].emplace(key, body) && (body == BodyType::UBE || body == BodyType::Necoco)) {
+            logger::info("Skin {:08X} on race {} has a {} body, only UBE presets are used for it", skin->GetFormID(),
+                         race->GetFormEditorID(), GetBodyName(*body));
         }
 
-        if (g_ubeBodies[sex].emplace(key, ube) && ube) {
-            logger::info("Skin {:08X} on race {} has a UBE body, only UBE presets are used for it", skin->GetFormID(),
-                         race->GetFormEditorID());
-        }
-        return ube;
+        return body;
+    }
+
+    bool OBody::IsUBE(RE::Actor* a_actor) {
+        const auto body{GetBodyType(a_actor)};
+
+        return body == BodyType::UBE || body == BodyType::Necoco;
     }
 
     bool OBody::IsProcessed(RE::Actor* a_actor) const {

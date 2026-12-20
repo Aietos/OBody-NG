@@ -331,26 +331,18 @@ std::string UI::PreviewPanel::GetShownPreset(RE::Actor* a_actor) {
     return preview.IsPreviewing(a_actor) ? preview.GetShownPreset() : std::string{};
 }
 
-void UI::PreviewPanel::Apply(RE::Actor* a_actor, const std::function<void()>& a_apply,
-                             std::function<void()> a_announce) {
+void UI::PreviewPanel::Apply(RE::Actor* a_actor, const std::function<void()>& a_apply) {
     auto& preview{Preview::Session::GetInstance()};
 
     if (!preview.IsPreviewing(a_actor)) {
         a_apply();
-        a_announce();
     } else if (KeepsMenuOpen()) {
         preview.Apply(a_apply);
-        // As when the menu closes for the preset. Sent now, the script's unequip would wait for the actor's next
-        // update, which doesn't come while time is frozen
-        preview.RunWhenMenuCloses(a_actor->GetFormID(), std::move(a_announce));
     } else {
         preview.End(true);
         a_apply();
-        a_announce();
     }
 }
-
-void UI::PreviewPanel::OnMenuClosed() { Preview::Session::GetInstance().OnMenuClosed(); }
 
 bool UI::PreviewPanel::IsOverlayFocused() { return g_overlayFocused && Preview::Session::GetInstance().IsActive(); }
 

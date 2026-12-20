@@ -11,7 +11,7 @@
 
 namespace OBody::API {
     PluginInterface::PluginInterface(const char* owner, const ::OBody::API::PluginAPIVersion version, void* context)
-        : version_(version) {
+        : version_(version), sender_(owner ? owner : "") {
         this->owner = owner;
         this->context = context;
     }
@@ -265,6 +265,10 @@ namespace OBody::API {
         }
 
         return placed;
+    }
+
+    void PluginInterface::SetPresetMenuHotkeySuppressed(const bool a_suppressed) {
+        UI::PresetList::SetHotkeySuppressed(sender_, a_suppressed);
     }
 }  // namespace OBody::API
 

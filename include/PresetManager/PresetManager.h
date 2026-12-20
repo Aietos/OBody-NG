@@ -84,6 +84,13 @@ namespace PresetManager {
         // Made for the UBE body, which only the UBE races have. These are in both the female and male lists,
         // because the same UBE presets shape both sexes
         bool ube{false};
+        BodyType bodyType{BodyType::CBBE};
+        // The same preset read for the other body of its family, UNP or CBBE, or Necoco for a UBE preset
+        std::optional<std::pair<BodyType, SliderSet>> alternate;
+
+        [[nodiscard]] const SliderSet& GetSliders(const std::optional<BodyType> a_body) const {
+            return a_body && alternate && alternate->first == *a_body ? alternate->second : sliders;
+        }
     };
 
     using PresetSet = std::vector<Preset>;
@@ -162,6 +169,7 @@ namespace PresetManager {
     bool IsTNGPreset(const pugi::xml_node& a_node);
 
     bool IsFemalePreset(const Preset& a_preset);
+    bool IsFemaleSet(std::string_view a_set);
     bool IsClothedSet(std::string_view a_set);
     bool IsClothedSet(std::wstring_view a_set);
 
@@ -199,13 +207,19 @@ namespace PresetManager {
 
     [[nodiscard]] std::unique_ptr<PresetData> GeneratePresets();
 
-    std::optional<Preset> GeneratePreset(const pugi::xml_node& a_node, const PresetBodyTypes& a_baseBodies);
+    std::optional<Preset> GeneratePreset(const pugi::xml_node& a_node, const PresetBodyTypes& a_baseBodies,
+                                         std::optional<BodyType> a_femaleBody);
 
     SliderSet SliderSetFromNode(const pugi::xml_node& a_node, BodyType a_body);
     void AddSliderToSet(SliderSet& a_sliderSet, Slider&& a_slider, bool a_inverted = false);
 
     BodyType GetBodyType(std::string_view a_body);
 
-    // By the preset's set or by its groups when there is no set
-    BodyType GetPresetBodyType(const pugi::xml_node& a_node, std::string_view a_set);
+    // The body a BodySlide .tri file was built for, by its morph names
+    std::optional<BodyType> GetTriBodyType(const std::string& a_path);
+
+    std::string_view GetBodyName(BodyType a_body);
+
+    // Female presets take the installed female body when it's known, the others are guessed from their set
+    BodyType GetPresetBodyType(const pugi::xml_node& a_node, std::optional<BodyType> a_femaleBody);
 }  // namespace PresetManager

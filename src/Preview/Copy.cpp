@@ -270,7 +270,7 @@ namespace Preview {
     void Session::QueueDressCopy() {
         copyDressQueued_ = true;
 
-        SKSE::GetTaskInterface()->AddTask([this, request{copyRequest_}] {
+        Body::QueueMorphTask([this, request{copyRequest_}] {
             std::lock_guard lock{lock_};
             if (request != copyRequest_ || !copy_ || !target_) return;
 

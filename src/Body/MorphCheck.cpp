@@ -1,5 +1,7 @@
 #include "Body/MorphCheck.h"
 
+#include "Body/Body.h"
+
 #include <boost/unordered/concurrent_flat_map.hpp>
 
 namespace {
@@ -97,7 +99,7 @@ void Body::MorphCheck::Update() {
     });
 
     for (auto& [handle, change] : failed) {
-        SKSE::GetTaskInterface()->AddTask([handle, change] {
+        Body::QueueMorphTask([handle, change] {
             const auto actor{handle.get()};
 
             if (!actor || !actor->Is3DLoaded()) return;

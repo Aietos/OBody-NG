@@ -33,16 +33,6 @@ namespace Preview {
         // For a game being loaded the references are going away, so only what outlives them is put back
         void Abandon();
 
-        // a_func runs once SKSE Menu Framework's menu closes, which lets time run again. Dropped when a game is loaded.
-        // It replaces what waited for the same a_key, so an actor whose preset changed several times while the menu
-        // was open is told once, about the last one
-        void RunWhenMenuCloses(RE::FormID a_key, std::function<void()> a_func);
-        void OnMenuClosed();
-
-        // Runs what OnMenuClosed keeps once time isn't frozen anymore. Called on SKSE Menu Framework's events, which
-        // go on for a few frames after the menu closed, until time runs again
-        void RunWaitingIfTimeRuns();
-
         // The copies Live Preview used and disabled are deleted, so the save doesn't keep them
         void OnSave();
 
@@ -255,13 +245,6 @@ namespace Preview {
         RE::NiPointer<RE::NiAVObject> root_;
 
         static inline std::atomic_bool alwaysCopy_{false};
-
-        // See RunWhenMenuCloses
-        std::vector<std::pair<RE::FormID, std::function<void()>>> onMenuClosed_;
-
-        std::mutex waitingLock_;
-        std::vector<std::pair<RE::FormID, std::function<void()>>> waitingForTime_;
-        std::atomic_bool hasWaitingForTime_{false};
 
         // Bring to me is on, the copy is shown where the player stands
         bool bring_{false};
